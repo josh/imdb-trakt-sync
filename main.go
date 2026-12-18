@@ -633,13 +633,43 @@ func syncHistory(ctx context.Context, cfg config) error {
 	return tr.write(ctx, "add to Trakt history", "/sync/history", add, cfg.dryRun)
 }
 
-var commands = map[string]func(context.Context, config) error{
-	"sync-watchlist": syncWatchlist,
-	"sync-ratings":   syncRatings,
-	"sync-history":   syncHistory,
+type command struct {
+	name string
+	run  func(context.Context, config) error
 }
 
-const usage = `Usage: imdb-trakt-sync [flags] <command> [flags]
+var allCommands = []command{
+	{"sync-watchlist", syncWatchlist},
+	{"sync-ratings", syncRatings},
+	{"sync-history", syncHistory},
+}
+
+// runCommands runs every command even when an earlier one fails.
+func runCommands(ctx context.Context, commands []command, cfg config) error {
+	failed := 0
+	for _, c := range commands {
+		start := time.Now()
+		slog.Info("starting "+c.name, "dry_run", cfg.dryRun)
+		err := c.run(ctx, cfg)
+		if ctx.Err() != nil {
+			return fmt.Errorf("%s: %w", c.name, ctx.Err())
+		}
+		if err != nil {
+			slog.Error("failed "+c.name, "err", err)
+			failed++
+			continue
+		}
+		slog.Info("finished "+c.name, "dry_run", cfg.dryRun, "duration", since(start))
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d commands failed", failed, len(commands))
+	}
+	return nil
+}
+
+const usage = `Usage: imdb-trakt-sync [flags] [command] [flags]
+
+Runs every command in order when none is given.
 
 Commands:
   sync-watchlist  make the Trakt watchlist match the IMDb watchlist
@@ -665,21 +695,29 @@ func (c config) trakt() trakt {
 	return trakt{baseURL: c.traktURL, clientID: c.traktClientID, accessToken: c.traktAccessToken}
 }
 
-func (c config) validate() error {
+// commands returns every command when none was named, or nil for an unknown one.
+func (c config) commands() []command {
 	if c.command == "" {
-		return errors.New("a command is required: sync-watchlist, sync-ratings or sync-history")
+		return allCommands
 	}
-	if commands[c.command] == nil {
+	i := slices.IndexFunc(allCommands, func(cmd command) bool { return cmd.name == c.command })
+	if i < 0 {
+		return nil
+	}
+	return allCommands[i : i+1]
+}
+
+func (c config) validate() error {
+	if c.commands() == nil {
 		return fmt.Errorf("unknown command %q, want sync-watchlist, sync-ratings or sync-history", c.command)
 	}
 	if strings.TrimRight(c.traktURL, "/") == defaultTraktURL && (c.traktClientID == "" || c.traktAccessToken == "") {
 		return errors.New("TRAKT_CLIENT_ID and TRAKT_ACCESS_TOKEN (-trakt-client-id, -trakt-access-token) are required unless TRAKT_API_URL (-trakt-api-url) points at an authenticating proxy")
 	}
-	if c.command == "sync-watchlist" {
-		if c.imdbWatchlistURL == "" {
-			return errors.New("IMDB_WATCHLIST_URL (-imdb-watchlist-url) is required")
-		}
-	} else if c.imdbRatingsURL == "" {
+	if (c.command == "" || c.command == "sync-watchlist") && c.imdbWatchlistURL == "" {
+		return errors.New("IMDB_WATCHLIST_URL (-imdb-watchlist-url) is required")
+	}
+	if c.command != "sync-watchlist" && c.imdbRatingsURL == "" {
 		return errors.New("IMDB_RATINGS_URL (-imdb-ratings-url) is required")
 	}
 	return nil
@@ -712,7 +750,7 @@ func (f *envFlags) bool(p *bool, name, short, env, usage string) {
 	f.BoolVar(p, short, false, "shorthand for -"+name)
 }
 
-// parse accepts flags on either side of a single command argument.
+// parse accepts flags on either side of an optional command argument.
 func (f *envFlags) parse(args []string, getenv func(string) string) (command string, err error) {
 	if err := f.Parse(args); err != nil {
 		return "", err
@@ -768,7 +806,6 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 }
 
 func run(ctx context.Context, level *slog.LevelVar) error {
-	start := time.Now()
 	cfg, err := parseConfig(os.Args[1:], os.Getenv, os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -784,18 +821,14 @@ func run(ctx context.Context, level *slog.LevelVar) error {
 		level.Set(slog.LevelDebug)
 	}
 
-	slog.Info("starting "+cfg.command,
+	slog.Info("starting imdb-trakt-sync",
 		"version", Version,
 		"trakt_api_url", cfg.traktURL,
 		"trakt_client_id", cfg.traktClientID != "",
 		"trakt_access_token", cfg.traktAccessToken != "",
 		"dry_run", cfg.dryRun,
 	)
-	if err := commands[cfg.command](ctx, cfg); err != nil {
-		return err
-	}
-	slog.Info("finished "+cfg.command, "dry_run", cfg.dryRun, "duration", since(start))
-	return nil
+	return runCommands(ctx, cfg.commands(), cfg)
 }
 
 func main() {

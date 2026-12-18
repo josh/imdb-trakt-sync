@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -194,6 +195,18 @@ func TestParseConfig(t *testing.T) {
 		t.Errorf("env only: got %+v", cfg)
 	}
 
+	cfg, err = parseConfig(nil, mapEnv(env), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range cfg.commands() {
+		names = append(names, c.name)
+	}
+	if want := []string{"sync-watchlist", "sync-ratings", "sync-history"}; !slices.Equal(names, want) {
+		t.Errorf("no command: got %v, want %v", names, want)
+	}
+
 	cfg, err = parseConfig([]string{"--trakt-client-id", "flag-id", "-v", "sync-ratings", "-n=false", "--imdb-ratings-url=flag-ratings"}, mapEnv(env), io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +224,7 @@ func TestParseConfig(t *testing.T) {
 	if cfg, err := parseConfig([]string{"-V"}, mapEnv(nil), io.Discard); err != nil || !cfg.showVersion {
 		t.Errorf("-V without config: got %+v, %v", cfg, err)
 	}
-	for _, args := range [][]string{nil, {"sync-everything"}, {"sync-history", "extra"}} {
+	for _, args := range [][]string{{"sync-everything"}, {"sync-history", "extra"}} {
 		if _, err := parseConfig(args, mapEnv(env), io.Discard); err == nil {
 			t.Errorf("%q: expected an error", args)
 		}
@@ -227,6 +240,9 @@ func TestConfigValidate(t *testing.T) {
 	}{
 		{"tokens", config{command: "sync-ratings", traktURL: defaultTraktURL, traktClientID: "id", traktAccessToken: "tok", imdbRatingsURL: "r"}, true},
 		{"proxy", config{command: "sync-history", traktURL: proxy, imdbRatingsURL: "r"}, true},
+		{"no command", config{traktURL: proxy, imdbWatchlistURL: "w", imdbRatingsURL: "r"}, true},
+		{"no command missing watchlist", config{traktURL: proxy, imdbRatingsURL: "r"}, false},
+		{"no command missing ratings", config{traktURL: proxy, imdbWatchlistURL: "w"}, false},
 		{"missing token", config{command: "sync-ratings", traktURL: defaultTraktURL + "/", traktClientID: "id", imdbRatingsURL: "r"}, false},
 		{"missing watchlist", config{command: "sync-watchlist", traktURL: proxy, imdbRatingsURL: "r"}, false},
 		{"missing ratings", config{command: "sync-history", traktURL: proxy, imdbWatchlistURL: "w"}, false},
@@ -237,6 +253,37 @@ func TestConfigValidate(t *testing.T) {
 				t.Errorf("validate() = %v, want ok=%v", err, tt.ok)
 			}
 		})
+	}
+}
+
+func TestRunCommands(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var ran []string
+	step := func(name string, run func() error) command {
+		return command{name, func(context.Context, config) error {
+			ran = append(ran, name)
+			return run()
+		}}
+	}
+	ok := func() error { return nil }
+	fail := func() error { return errors.New("failed") }
+	interrupt := func() error { cancel(); return ctx.Err() }
+
+	if err := runCommands(ctx, []command{step("a", ok), step("b", ok)}, config{}); err != nil {
+		t.Errorf("all ok: got %v", err)
+	}
+	ran = nil
+	err := runCommands(ctx, []command{step("a", fail), step("b", ok), step("c", fail)}, config{})
+	if err == nil || err.Error() != "2 of 3 commands failed" {
+		t.Errorf("failures: got %v", err)
+	}
+	if want := []string{"a", "b", "c"}; !slices.Equal(ran, want) {
+		t.Errorf("failures: ran %v, want %v", ran, want)
+	}
+	ran = nil
+	err = runCommands(ctx, []command{step("a", interrupt), step("b", ok)}, config{})
+	if !errors.Is(err, context.Canceled) || !slices.Equal(ran, []string{"a"}) {
+		t.Errorf("interrupted: ran %v, got %v", ran, err)
 	}
 }
 
