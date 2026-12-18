@@ -23,7 +23,7 @@ This runs every sync below in order. If one fails, the rest still run and the ex
 | `sync-ratings` | Copy IMDb ratings that are missing or different on Trakt. Titles rated only on Trakt are left alone. |
 | `sync-history` | Mark movies rated on IMDb as watched on their rating date, unless Trakt already has a play. |
 
-Run it on a schedule, such as the hourly [Sync workflow](.github/workflows/sync.yml).
+Run it on a schedule, such as hourly with cron.
 
 ## Configuration
 
