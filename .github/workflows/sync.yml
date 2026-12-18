@@ -14,14 +14,18 @@ jobs:
       - name: Checkout main branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
 
-      - name: Install dependencies
-        run: uv sync
+      - name: Build
+        run: |
+          go build
 
       - name: Sync watchlist
         run: |
-          uv run imdb-trakt-sync sync-watchlist
+          ./imdb-trakt-sync sync-watchlist
         env:
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
           TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
@@ -29,7 +33,7 @@ jobs:
 
       - name: Sync ratings
         run: |
-          uv run imdb-trakt-sync sync-ratings
+          ./imdb-trakt-sync sync-ratings
         env:
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
           TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
@@ -37,7 +41,7 @@ jobs:
 
       - name: Sync history
         run: |
-          uv run imdb-trakt-sync sync-history
+          ./imdb-trakt-sync sync-history
         env:
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
           TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
